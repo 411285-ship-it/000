@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cyberpunk Graph Plotter</title>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        cyber: {
+                            bg: '#050505',
+                            dark: '#0a0a0a',
+                            panel: 'rgba(10, 10, 10, 0.8)',
+                            primary: '#00f3ff', // Neon Cyan
+                            secondary: '#ff00ff', // Neon Magenta
+                            grid: 'rgba(0, 243, 255, 0.1)',
+                            text: '#e0f2fe'
+                        }
+                    },
+                    fontFamily: {
+                        mono: ['"Courier New"', 'Consolas', 'Monaco', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+    
+    <!-- Math.js for parsing expressions -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/11.8.0/math.min.js"></script>
+
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; color: #e0f2fe; }
+        canvas { touch-action: none; }
+        
+        /* 科技感面板樣式 */
+        .tech-panel {
+            background: rgba(5, 5, 10, 0.75);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(0, 243, 255, 0.2);
+            box-shadow: 0 0 15px rgba(0, 243, 255, 0.1);
+            position: relative;
+            overflow: hidden;
+        }
+
+        /* 裝飾角落 */
+        .tech-corner {
+            position: absolute;
+            width: 10px;
+            height: 10px;
+            border-color: #00f3ff;
+            border-style: solid;
+            pointer-events: none;
+        }
+        .tl { top: 0; left: 0; border-width: 2px 0 0 2px; }
+        .tr { top: 0; right: 0; border-width: 2px 2px 0 0; }
+        .bl { bottom: 0; left: 0; border-width: 0 0 2px 2px; }
+        .br { bottom: 0; right: 0; border-width: 0 2px 2px 0; }
+
+        /* 掃描線效果 */
+        .scanline {
+            width: 100%;
+            height: 100%;
+            position: absolute;
+            left: 0;
+            top: 0;
+            background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0) 50%, rgba(0,0,0,0.2) 50%, rgba(0,0,0,0.2));
+            background-size: 100% 4px;
+            pointer-events: none;
+            z-index: 50;
+            opacity: 0.15;
+        }
+
+        /* 輸入框發光 */
+        .tech-input:focus {
+            box-shadow: 0 0 10px rgba(0, 243, 255, 0.3);
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        const App = () => {
+            const [expression, setExpression] = useState("sin(x) * x"); 
+            const [scale, setScale] = useState(40); 
+            const [offset, setOffset] = useState({ x: 0, y: 0 }); 
+            const [error, setError] = useState(null); 
+            const [mathPos, setMathPos] = useState({ x: 0, y: 0 }); 
+            const canvasRef = useRef(null);
+            const isDragging = useRef(false);
+            const lastPos = useRef({ x: 0, y: 0 });
+
+            const examples = [
+                { label: "拋物線", eq: "x^2" },
+                { label: "正弦波", eq: "sin(x)" },
+                { label: "指數", eq: "e^x" },
+                { label: "雙曲線", eq: "1/x" },
+                { label: "波動", eq: "x * sin(x)" },
+                { label: "高斯", eq: "e^(-x^2)" }
+            ];
+
+            useEffect(() => {
+                const handleResize = () => draw();
+                window.addEventListener('resize', handleResize);
+                return () => window.removeEventListener('resize', handleResize);
+            }, [expression, scale, offset]);
+
+            const draw = useCallback(() => {
+                const canvas = canvasRef.current;
+                if (!canvas) return;
+                
+                const ctx = canvas.getContext('2d');
+                const width = canvas.width = window.innerWidth;
+                const height = canvas.height = window.innerHeight;
+                const cx = width / 2 + offset.x;
+                const cy = height / 2 + offset.y;
+
+                // 背景
+                ctx.fillStyle = "#050505"; 
+                ctx.fillRect(0, 0, width, height);
+
+                // --- 繪製網格 (更細緻的科技感) ---
+                ctx.lineWidth = 1;
+                
+                let gridStep = 1;
+                if (scale < 10) gridStep = 5;
+                if (scale < 5) gridStep = 10;
+                if (scale > 80) gridStep = 0.5;
+                if (scale > 150) gridStep = 0.1;
+
+                const startX = Math.floor((-cx) / scale / gridStep) * gridStep;
+                const endX = Math.floor((width - cx) / scale / gridStep) * gridStep + gridStep;
+                const startY = Math.floor((cy - height) / scale / gridStep) * gridStep;
+                const endY = Math.floor(cy / scale / gridStep) * gridStep + gridStep;
+
+                ctx.strokeStyle = "rgba(0, 243, 255, 0.15)"; // 螢光青網格
+                ctx.beginPath();
+                for (let x = startX; x <= endX; x += gridStep) {
+                    const px = cx + x * scale;
+                    ctx.moveTo(px, 0);
+                    ctx.lineTo(px, height);
+                }
+                for (let y = startY; y <= endY; y += gridStep) {
+                    const py = cy - y * scale;
+                    ctx.moveTo(0, py);
+                    ctx.lineTo(width, py);
+                }
+                ctx.stroke();
+
+                // --- 繪製座標軸 ---
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
+                ctx.beginPath();
+                ctx.moveTo(0, cy);
+                ctx.lineTo(width, cy);
+                ctx.moveTo(cx, 0);
+                ctx.lineTo(cx, height);
+                ctx.stroke();
+
+                // --- 繪製函數 (雷射發光效果) ---
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = "#00f3ff"; // 主色：螢光青
+                ctx.shadowBlur = 15; // 發光強度
+                ctx.shadowColor = "#00f3ff"; // 發光顏色
+                
+                ctx.beginPath();
+
+                let isDrawing = false;
+                let compiledExpr;
+
+                try {
+                    compiledExpr = math.compile(expression);
+                    setError(null);
+                } catch (err) {
+                    setError("SYNTAX ERROR");
+                    return;
+                }
+
+                const step = 2; 
+
+                for (let px = 0; px <= width; px += step) {
+                    const mathX = (px - cx) / scale;
+                    try {
+                        const mathY = compiledExpr.evaluate({ x: mathX });
+                        if (isNaN(mathY) || !isFinite(mathY)) {
+                            isDrawing = false;
+                            continue;
+                        }
+                        const py = cy - mathY * scale;
+                        const limit = height * 10;
+                        if (py < -limit || py > limit) {
+                             isDrawing = false;
+                             continue;
+                        }
+
+                        if (!isDrawing) {
+                            ctx.moveTo(px, py);
+                            isDrawing = true;
+                        } else {
+                            ctx.lineTo(px, py);
+                        }
+                    } catch (e) {
+                        isDrawing = false;
+                    }
+                }
+                ctx.stroke();
+                
+                // 重置 Shadow 以免影響其他元素
+                ctx.shadowBlur = 0;
+
+            }, [expression, scale, offset]);
+
+            useEffect(() => {
+                draw();
+            }, [draw]);
+
+            const handleWheel = (e) => {
+                e.preventDefault();
+                const zoomIntensity = 0.1;
+                const direction = e.deltaY < 0 ? 1 : -1;
+                let newScale = scale * (1 + (zoomIntensity * direction));
+                if (newScale < 5) newScale = 5;
+                if (newScale > 500) newScale = 500;
+                setScale(newScale);
+            };
+
+            const handleMouseDown = (e) => {
+                isDragging.current = true;
+                lastPos.current = { x: e.clientX, y: e.clientY };
+            };
+
+            const handleMouseMove = (e) => {
+                const mouseX = e.clientX;
+                const mouseY = e.clientY;
+                const cx = window.innerWidth / 2 + offset.x;
+                const cy = window.innerHeight / 2 + offset.y;
+                setMathPos({ x: (mouseX - cx) / scale, y: (cy - mouseY) / scale });
+
+                if (isDragging.current) {
+                    const dx = e.clientX - lastPos.current.x;
+                    const dy = e.clientY - lastPos.current.y;
+                    setOffset(prev => ({ x: prev.x + dx, y: prev.y + dy }));
+                    lastPos.current = { x: e.clientX, y: e.clientY };
+                }
+            };
+
+            const handleMouseUp = () => { isDragging.current = false; };
+            const resetView = () => { setScale(40); setOffset({ x: 0, y: 0 }); };
+
+            return (
+                <div className="relative w-screen h-screen overflow-hidden font-mono bg-cyber-bg text-cyber-text">
+                    {/* CRT Scanline Effect */}
+                    <div className="scanline"></div>
+
+                    <canvas 
+                        ref={canvasRef}
+                        onWheel={handleWheel}
+                        onMouseDown={handleMouseDown}
+                        onMouseMove={handleMouseMove}
+                        onMouseUp={handleMouseUp}
+                        onMouseLeave={handleMouseUp}
+                        className="cursor-crosshair active:cursor-grabbing relative z-10"
+                    />
+
+                    {/* 控制面板 */}
+                    <div className="absolute top-6 left-6 w-80 p-5 rounded-none tech-panel z-20">
+                        {/* 裝飾角落 */}
+                        <div className="tech-corner tl"></div>
+                        <div className="tech-corner tr"></div>
+                        <div className="tech-corner bl"></div>
+                        <div className="tech-corner br"></div>
+
+                        <h1 className="text-xl font-bold text-cyber-primary flex items-center gap-2 mb-4 tracking-wider">
+                            <i data-lucide="cpu" className="w-5 h-5"></i>
+                            SYS.PLOTTER_V1
+                        </h1>
+                        
+                        <div className="mb-4">
+                            <label className="block text-xs text-cyber-primary opacity-70 mb-1 tracking-widest uppercase">INPUT FUNCTION f(x)</label>
+                            <div className="relative">
+                                <span className="absolute left-3 top-2.5 text-cyber-secondary font-bold">></span>
+                                <input 
+                                    type="text" 
+                                    value={expression} 
+                                    onChange={(e) => setExpression(e.target.value)}
+                                    className="w-full bg-black/50 border border-cyber-primary/30 text-cyber-primary pl-8 pr-3 py-2 focus:outline-none focus:border-cyber-primary tech-input text-lg font-mono"
+                                    placeholder="Enter function..."
+                                />
+                            </div>
+                            {error && <p className="text-red-500 text-xs mt-2 font-bold flex items-center gap-1"><i data-lucide="alert-triangle" className="w-3 h-3"></i> {error}</p>}
+                        </div>
+
+                        <div className="mb-4">
+                            <p className="text-xs text-cyber-primary opacity-70 mb-2 tracking-widest uppercase">PRESETS</p>
+                            <div className="grid grid-cols-3 gap-2">
+                                {examples.map((ex) => (
+                                    <button 
+                                        key={ex.label}
+                                        onClick={() => setExpression(ex.eq)}
+                                        className="bg-cyber-primary/10 hover:bg-cyber-primary/30 border border-cyber-primary/20 text-cyber-primary text-xs py-1.5 transition duration-300 hover:shadow-[0_0_10px_rgba(0,243,255,0.3)]"
+                                    >
+                                        {ex.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="border-t border-cyber-primary/20 pt-4 mt-2">
+                            <button onClick={resetView} className="w-full bg-cyber-primary/20 hover:bg-cyber-primary/40 text-cyber-primary border border-cyber-primary py-2 transition duration-300 flex items-center justify-center gap-2 hover:shadow-[0_0_15px_rgba(0,243,255,0.4)] uppercase text-sm tracking-wider font-bold">
+                                <i data-lucide="refresh-cw" className="w-4 h-4"></i> Reset View
+                            </button>
+                            <div className="text-[10px] text-cyber-primary/50 mt-3 flex justify-between uppercase tracking-widest">
+                                <span>Status: Online</span>
+                                <span>Mode: Interactive</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* 座標顯示 HUD */}
+                    <div className="absolute bottom-6 right-6 tech-panel px-6 py-3 z-20 flex items-center gap-4">
+                        <div className="tech-corner tl"></div>
+                        <div className="tech-corner br"></div>
+                        <div className="text-cyber-primary text-sm tracking-wider">
+                            X: <span className="font-bold text-white">{mathPos.x.toFixed(2)}</span>
+                        </div>
+                        <div className="w-px h-4 bg-cyber-primary/30"></div>
+                        <div className="text-cyber-primary text-sm tracking-wider">
+                            Y: <span className="font-bold text-white">{mathPos.y.toFixed(2)}</span>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+        lucide.createIcons();
+    </script>
+</body>
+</html>
